@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Code Breaker — a visual SAT/SMT solver</title>
+  <meta name="description" content="Watch a SAT/SMT-style constraint solver crack a 6-digit code, step by step, with every deduction explained in plain English." />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%94%93%3C/text%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/src/style.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap">
+      <h1>CODE BREAKER</h1>
+      <p class="tagline">A visual explainer for SAT/SMT-style constraint solving — set a secret 6-digit code, then watch the solver reason its way to it.</p>
+    </div>
+  </header>
+
+  <main class="wrap" id="app">
+
+    <div id="loading" class="panel loading-panel">
+      <div class="spinner"></div>
+      <p>Loading the Rust solver (WebAssembly)…</p>
+    </div>
+
+    <!-- ============ PHASE 1: RULES ============ -->
+    <section id="phase-rules" hidden>
+      <div class="phase-head">
+        <span class="phase-tag">Step 1 · The rules</span>
+        <h2>Three rules, drawn at random</h2>
+        <p>Your secret code must satisfy <em>all three</em>. The solver validated its own puzzle first: it proved codes obeying every rule actually exist.</p>
+      </div>
+
+      <div class="rule-cards" id="rule-cards"></div>
+
+      <div class="panel" id="funnel-panel">
+        <h3>How the rules carve down the keyspace</h3>
+        <p class="hint">Out of all 1,000,000 possible six-digit codes, here is how many survive each rule in turn — computed by exhaustively testing every single code.</p>
+        <div id="funnel"></div>
+      </div>
+
+      <div class="panel crosscheck-panel">
+        <div class="crosscheck-line" id="rules-crosscheck"></div>
+        <details>
+          <summary>What these rules look like as raw boolean clauses (CNF)</summary>
+          <p class="hint">Industrial SAT solvers don't understand "digits" — everything becomes boolean variables like <code>p3=7</code> ("position 3 holds a 7") joined into OR-clauses that must all hold. A taste of the encoding:</p>
+          <pre id="cnf-sample"></pre>
+        </details>
+      </div>
+
+      <div class="actions">
+        <button class="btn ghost" id="btn-reroll">↻ Reroll the rules</button>
+        <button class="btn primary" id="btn-to-code">Choose my secret code →</button>
+      </div>
+    </section>
+
+    <!-- ============ PHASE 2: CODE ENTRY ============ -->
+    <section id="phase-code" hidden>
+      <div class="phase-head">
+        <span class="phase-tag">Step 2 · Your secret code</span>
+        <h2>Pick a code the rules will accept</h2>
+        <p>Type six digits. Each rule checks your code live — it is only accepted as the password once every rule passes.</p>
+      </div>
+
+      <div class="code-entry">
+        <div class="digit-inputs" id="digit-inputs"></div>
+        <p class="entry-status" id="entry-status"></p>
+      </div>
+
+      <div class="rule-cards" id="verdict-cards"></div>
+
+      <div class="panel solver-warning">
+        <strong>What the solver will know:</strong> the three rules, and after each guess, only Mastermind-style feedback — how many digits were exactly right and how many were right-but-misplaced. It never sees your code.
+      </div>
+
+      <div class="actions">
+        <button class="btn ghost" id="btn-back-rules">← Back to rules</button>
+        <button class="btn primary" id="btn-lock" disabled>🔒 Lock it in — let the solver crack it</button>
+      </div>
+    </section>
+
+    <!-- ============ PHASE 3: CRACKING THEATER ============ -->
+    <section id="phase-crack" hidden>
+      <div class="phase-head">
+        <span class="phase-tag">Step 3 · The crack</span>
+        <h2 id="crack-title">The solver is thinking…</h2>
+      </div>
+
+      <div class="controls panel" id="controls">
+        <button class="btn icon" id="btn-play" title="Play / pause">▶</button>
+        <button class="btn icon" id="btn-step-back" title="Step back">⏮</button>
+        <button class="btn icon" id="btn-step-fwd" title="Step forward">⏭</button>
+        <label class="speed-label">speed
+          <select id="speed">
+            <option value="0.5">0.5×</option>
+            <option value="1" selected>1×</option>
+            <option value="2">2×</option>
+            <option value="4">4×</option>
+            <option value="8">8×</option>
+            <option value="16">16×</option>
+            <option value="32">32×</option>
+          </select>
+        </label>
+        <input type="range" id="scrub" min="0" max="0" value="0" />
+        <span class="progress-text" id="progress-text">0 / 0</span>
+      </div>
+
+      <div class="stats-row" id="stats-row"></div>
+      <div class="chips-row" id="constraint-chips"></div>
+
+      <div class="theater">
+        <div class="col col-grid">
+          <div class="panel">
+            <h3>Digit domains <span class="hint-inline">— what each position can still be</span></h3>
+            <div id="grid-mount"></div>
+          </div>
+          <div class="panel">
+            <h3>Guesses &amp; feedback</h3>
+            <div id="guess-history" class="guess-history"></div>
+          </div>
+        </div>
+
+        <div class="col col-viz">
+          <div class="tabbar" role="tablist">
+            <button class="tab active" data-tab="tree">Search tree</button>
+            <button class="tab" data-tab="graph">Implication graph</button>
+            <button class="tab" data-tab="cnf">Raw clauses</button>
+          </div>
+          <div class="panel tabpanel" id="tab-tree">
+            <p class="hint">Every amber node is a guess (a <em>decision</em>); branches that led to dead ends are dimmed. Green marks the path to a candidate.</p>
+            <div id="tree-mount"></div>
+          </div>
+          <div class="panel tabpanel" id="tab-graph" hidden>
+            <p class="hint">What forced what: guesses (amber) trigger deductions (aqua) through constraints; red is a contradiction.</p>
+            <div id="graph-mount"></div>
+          </div>
+          <div class="panel tabpanel" id="tab-cnf" hidden>
+            <div class="crosscheck-line" id="crack-crosscheck"></div>
+            <p class="hint">The same puzzle, translated to boolean clauses and handed to <strong>varisat</strong> — a real industrial CDCL SAT solver — as an independent second opinion on every guess.</p>
+            <pre id="crack-cnf-sample"></pre>
+            <p class="hint" id="cnf-skipped"></p>
+          </div>
+        </div>
+
+        <div class="col col-story">
+          <div class="panel story-panel">
+            <h3>The solver's inner monologue</h3>
+            <div id="narration" class="narration" aria-live="polite"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="actions">
+        <button class="btn ghost" id="btn-restart">↻ New puzzle</button>
+      </div>
+    </section>
+  </main>
+
+  <footer class="wrap site-footer">
+    <p>Solver written from scratch in Rust, compiled to WebAssembly — decisions, propagations, conflicts and backtracks traced one by one. Cross-checked by <a href="https://github.com/jix/varisat" target="_blank" rel="noopener">varisat</a>. No server; everything runs in your browser.</p>
+  </footer>
+
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
